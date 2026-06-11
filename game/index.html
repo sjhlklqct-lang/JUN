@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<title>蛋仔派对 - 单机原型</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #1a1a2e; overflow: hidden; }
+  canvas { display: block; }
+  #ui {
+    position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+    color: #fff; font-family: 'Arial Rounded MT Bold', Arial, sans-serif;
+    font-size: 14px; text-align: center; pointer-events: none;
+    text-shadow: 0 2px 4px rgba(0,0,0,0.5);
+  }
+  #controls {
+    position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+    color: rgba(255,255,255,0.6); font-family: Arial, sans-serif;
+    font-size: 13px; text-align: center; pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<div id="ui">🥚 蛋仔派对 · 单机原型</div>
+<div id="controls">WASD / 方向键 移动 &nbsp;|&nbsp; 空格 跳跃</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+// ─── Scene Setup ──────────────────────────────────────────────
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87CEEB);
+scene.fog = new THREE.Fog(0x87CEEB, 30, 80);
+
+// 2.5D 相机：固定斜俯视角
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 200);
+camera.position.set(0, 18, 22);
+camera.lookAt(0, 0, 0);
+
+// ─── Lighting ─────────────────────────────────────────────────
+const ambient = new THREE.AmbientLight(0xffffff, 0.6);
+scene.add(ambient);
+
+const sun = new THREE.DirectionalLight(0xfffbe6, 1.2);
+sun.position.set(8, 20, 10);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.near = 0.5;
+sun.shadow.camera.far = 100;
+sun.shadow.camera.left = -30;
+sun.shadow.camera.right = 30;
+sun.shadow.camera.top = 30;
+sun.shadow.camera.bottom = -30;
+scene.add(sun);
+
+const fill = new THREE.DirectionalLight(0xb0d4ff, 0.4);
+fill.position.set(-5, 5, -5);
+scene.add(fill);
+
+// ─── Materials ────────────────────────────────────────────────
+const matEgg = new THREE.MeshToonMaterial({ color: 0xFFCC00 });
+const matEye = new THREE.MeshToonMaterial({ color: 0x111111 });
+const matEyeWhite = new THREE.MeshToonMaterial({ color: 0xffffff });
+const matHighlight = new THREE.MeshToonMaterial({ color: 0xffffff });
+const matAntenna = new THREE.MeshToonMaterial({ color: 0xFFAA00 });
+const matAntennaTip = new THREE.MeshToonMaterial({ color: 0xFF6633 });
+
+const platformColors = [0xFF6B9D, 0x6BC5FF, 0x6BFF9E, 0xFFB86B, 0xC46BFF, 0xFF6B6B];
+
+// ─── Platform Builder ─────────────────────────────────────────
+const platforms = [];
+
+function makePlatform(x, y, z, w, h, d, colorIdx) {
+  const geo = new THREE.BoxGeometry(w, h, d);
+  const mat = new THREE.MeshToonMaterial({ color: platformColors[colorIdx % platformColors.length] });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(x, y - h / 2, z);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+
+  // top edge highlight
+  const edgeGeo = new THREE.BoxGeometry(w + 0.05, 0.12, d + 0.05);
+  const edgeMat = new THREE.MeshToonMaterial({ color: 0xffffff, transparent: true, opacity: 0.35 });
+  const edge = new THREE.Mesh(edgeGeo, edgeMat);
+  edge.position.set(x, y + 0.05, z);
+  scene.add(edge);
+
+  platforms.push({ x, y, z, w, h, d });
+  return mesh;
+}
+
+// Ground
+makePlatform(0, 0, 0, 20, 1, 12, 0);
+// Raised platforms
+makePlatform(-6, 1.5, -1, 5, 1, 5, 1);
+makePlatform(6, 2.5, 0, 5, 1, 5, 2);
+makePlatform(0, 4, -3, 4, 1, 4, 3);
+makePlatform(-8, 3.5, -3, 4, 1, 4, 4);
+makePlatform(8, 5, -2, 3, 1, 3, 5);
+makePlatform(0, 7, -5, 5, 1, 3, 1);
+// Moving platform (tracked separately)
+const movingPlatMesh = (() => {
+  const geo = new THREE.BoxGeometry(4, 1, 4);
+  const mat = new THREE.MeshToonMaterial({ color: 0xFFD700 });
+  const m = new THREE.Mesh(geo, mat);
+  m.castShadow = true; m.receiveShadow = true;
+  scene.add(m);
+  return m;
+})();
+
+// Decorative clouds
+function makeCloud(x, y, z) {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshToonMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 });
+  [[0,0,0,1.4,0.9,1.4],[1.2,0.3,0,1.1,0.8,1.1],[-1.2,0.2,0,1.0,0.7,1.0],[0,0.5,0,1.0,0.7,1.0]].forEach(([cx,cy,cz,sw,sh,sd])=>{
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 7, 6), mat);
+    mesh.scale.set(sw,sh,sd);
+    mesh.position.set(cx,cy,cz);
+    g.add(mesh);
+  });
+  g.position.set(x,y,z);
+  scene.add(g);
+  return g;
+}
+const clouds = [makeCloud(-12,12,-10), makeCloud(10,14,-8), makeCloud(0,16,-12), makeCloud(15,11,-6)];
+
+// ─── Egg Character ────────────────────────────────────────────
+const eggGroup = new THREE.Group();
+scene.add(eggGroup);
+
+// Body
+const bodyGeo = new THREE.SphereGeometry(0.7, 16, 16);
+const body = new THREE.Mesh(bodyGeo, matEgg);
+body.scale.set(1, 1.15, 1);
+body.castShadow = true;
+eggGroup.add(body);
+
+// Shadow blob under egg
+const shadowGeo = new THREE.CircleGeometry(0.55, 16);
+const shadowMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.18 });
+const shadowBlob = new THREE.Mesh(shadowGeo, shadowMat);
+shadowBlob.rotation.x = -Math.PI / 2;
+shadowBlob.position.y = -0.69;
+eggGroup.add(shadowBlob);
+
+// Eyes (white sclera)
+function makeEye(side) {
+  const g = new THREE.Group();
+  const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.17, 12, 12), matEyeWhite);
+  g.add(sclera);
+  const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.10, 10, 10), matEye);
+  pupil.position.z = 0.1;
+  g.add(pupil);
+  const shine = new THREE.Mesh(new THREE.SphereGeometry(0.04, 6, 6), matHighlight);
+  shine.position.set(0.04, 0.06, 0.17);
+  g.add(shine);
+  g.position.set(side * 0.22, 0.22, 0.58);
+  eggGroup.add(g);
+  return g;
+}
+makeEye(-1); makeEye(1);
+
+// Mouth
+const mouthCurve = new THREE.QuadraticBezierCurve3(
+  new THREE.Vector3(-0.12, 0.01, 0),
+  new THREE.Vector3(0, -0.08, 0),
+  new THREE.Vector3(0.12, 0.01, 0)
+);
+const mouthPoints = mouthCurve.getPoints(10);
+const mouthGeo = new THREE.BufferGeometry().setFromPoints(mouthPoints);
+const mouthLine = new THREE.Line(mouthGeo, new THREE.LineBasicMaterial({ color: 0x333333, linewidth: 2 }));
+mouthLine.position.set(0, 0.06, 0.67);
+eggGroup.add(mouthLine);
+
+// Antenna
+const stemGeo = new THREE.CylinderGeometry(0.025, 0.03, 0.4, 8);
+const stem = new THREE.Mesh(stemGeo, matAntenna);
+stem.position.set(0, 0.93, 0);
+eggGroup.add(stem);
+const tipGeo = new THREE.SphereGeometry(0.07, 8, 8);
+const tip = new THREE.Mesh(tipGeo, matAntennaTip);
+tip.position.set(0, 1.16, 0);
+eggGroup.add(tip);
+
+// Tiny arms
+function makeArm(side) {
+  const geo = new THREE.CapsuleGeometry(0.07, 0.22, 4, 8);
+  const arm = new THREE.Mesh(geo, matEgg);
+  arm.rotation.z = side * 0.9;
+  arm.position.set(side * 0.72, 0.1, 0.1);
+  eggGroup.add(arm);
+  return arm;
+}
+const armL = makeArm(-1), armR = makeArm(1);
+
+// ─── Physics State ────────────────────────────────────────────
+const GRAVITY = -22;
+const JUMP_FORCE = 9;
+const MOVE_SPEED = 5;
+const COYOTE_TIME = 0.1;
+
+const vel = new THREE.Vector3();
+const pos = new THREE.Vector3(0, 2, 0);
+let onGround = false;
+let coyoteTimer = 0;
+let jumpQueued = false;
+
+// squash & stretch
+let scaleY = 1, scaleXZ = 1;
+let squashTimer = 0;
+const SQUASH_DURATION = 0.18;
+let squashPhase = 'none'; // 'land' | 'none'
+
+// ─── Keyboard ─────────────────────────────────────────────────
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if ((e.code === 'Space' || e.code === 'ArrowUp') && !e.repeat) jumpQueued = true;
+});
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+// ─── Collision ────────────────────────────────────────────────
+const EGG_RADIUS_XZ = 0.7;
+const EGG_RADIUS_Y  = 0.8;
+
+function getPlatformAt(px, pz) {
+  // moving platform
+  const mx = movingPlatMesh.position.x, mz = movingPlatMesh.position.z;
+  const my = movingPlatMesh.position.y + 0.5;
+  if (Math.abs(px - mx) < 2 + EGG_RADIUS_XZ && Math.abs(pz - mz) < 2 + EGG_RADIUS_XZ) {
+    return my;
+  }
+  for (const p of platforms) {
+    const hw = p.w / 2 + EGG_RADIUS_XZ;
+    const hd = p.d / 2 + EGG_RADIUS_XZ;
+    if (Math.abs(px - p.x) < hw && Math.abs(pz - p.z) < hd) {
+      return p.y;
+    }
+  }
+  return null;
+}
+
+// ─── Camera Follow ────────────────────────────────────────────
+const CAM_OFFSET = new THREE.Vector3(0, 18, 22);
+const camTarget = new THREE.Vector3();
+
+// ─── Clock ────────────────────────────────────────────────────
+const clock = new THREE.Clock();
+
+// ─── Game Loop ────────────────────────────────────────────────
+function update(dt) {
+  // Moving platform oscillation
+  const t = clock.getElapsedTime();
+  movingPlatMesh.position.set(Math.sin(t * 0.7) * 6, 3.5, -1.5);
+
+  // Input
+  const moveDir = new THREE.Vector3();
+  if (keys['KeyA'] || keys['ArrowLeft'])  moveDir.x -= 1;
+  if (keys['KeyD'] || keys['ArrowRight']) moveDir.x += 1;
+  if (keys['KeyW'] || keys['ArrowUp'])    moveDir.z -= 1;
+  if (keys['KeyS'] || keys['ArrowDown'])  moveDir.z += 1;
+  if (moveDir.length() > 0) moveDir.normalize();
+
+  vel.x = moveDir.x * MOVE_SPEED;
+  vel.z = moveDir.z * MOVE_SPEED;
+
+  // Gravity
+  if (!onGround) vel.y += GRAVITY * dt;
+
+  // Coyote time
+  if (onGround) { coyoteTimer = COYOTE_TIME; }
+  else { coyoteTimer = Math.max(0, coyoteTimer - dt); }
+
+  // Jump
+  if (jumpQueued && coyoteTimer > 0) {
+    vel.y = JUMP_FORCE;
+    coyoteTimer = 0;
+    onGround = false;
+    squashPhase = 'none';
+    scaleY = 1.3; scaleXZ = 0.78; // stretch up
+  }
+  jumpQueued = false;
+
+  // Integrate position
+  pos.x += vel.x * dt;
+  pos.y += vel.y * dt;
+  pos.z += vel.z * dt;
+
+  // Platform collision (top only)
+  const surfaceY = getPlatformAt(pos.x, pos.z);
+  const footY = pos.y - EGG_RADIUS_Y;
+
+  if (surfaceY !== null && footY <= surfaceY && vel.y <= 0) {
+    const wasOnGround = onGround;
+    pos.y = surfaceY + EGG_RADIUS_Y;
+    vel.y = 0;
+    if (!wasOnGround) {
+      // land squash
+      squashPhase = 'land';
+      squashTimer = 0;
+    }
+    onGround = true;
+  } else {
+    onGround = false;
+  }
+
+  // World bounds (fall reset)
+  if (pos.y < -10) {
+    pos.set(0, 3, 0);
+    vel.set(0, 0, 0);
+  }
+
+  // Squash & Stretch animation
+  if (squashPhase === 'land') {
+    squashTimer += dt;
+    const p = squashTimer / SQUASH_DURATION;
+    if (p < 0.4) {
+      // squash down
+      const f = p / 0.4;
+      scaleY  = 1 - 0.32 * f;
+      scaleXZ = 1 + 0.22 * f;
+    } else if (p < 1.0) {
+      // bounce back with overshoot
+      const f = (p - 0.4) / 0.6;
+      const bounce = Math.sin(f * Math.PI);
+      scaleY  = 0.68 + 0.38 * f + 0.08 * bounce;
+      scaleXZ = 1.22 - 0.22 * f;
+    } else {
+      scaleY = 1; scaleXZ = 1;
+      squashPhase = 'none';
+    }
+  } else if (vel.y > 2) {
+    // stretching up in air
+    scaleY  = THREE.MathUtils.lerp(scaleY,  1.25, 0.15);
+    scaleXZ = THREE.MathUtils.lerp(scaleXZ, 0.82, 0.15);
+  } else if (onGround && moveDir.length() === 0) {
+    // idle breathing
+    const breath = 1 + Math.sin(t * 2.5) * 0.025;
+    scaleY  = THREE.MathUtils.lerp(scaleY,  breath, 0.08);
+    scaleXZ = THREE.MathUtils.lerp(scaleXZ, 1 / Math.sqrt(breath), 0.08);
+  } else {
+    scaleY  = THREE.MathUtils.lerp(scaleY,  1, 0.12);
+    scaleXZ = THREE.MathUtils.lerp(scaleXZ, 1, 0.12);
+  }
+
+  // Apply transforms to egg
+  eggGroup.position.copy(pos);
+  body.scale.set(scaleXZ, scaleY * 1.15, scaleXZ);
+
+  // Running wobble
+  if (onGround && moveDir.length() > 0) {
+    eggGroup.rotation.z = Math.sin(t * 12) * 0.07;
+  } else {
+    eggGroup.rotation.z = THREE.MathUtils.lerp(eggGroup.rotation.z, 0, 0.15);
+  }
+
+  // Face direction of movement
+  if (moveDir.length() > 0) {
+    const angle = Math.atan2(moveDir.x, moveDir.z);
+    const targetQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0), angle);
+    eggGroup.quaternion.slerp(targetQ, 0.18);
+  }
+
+  // Arm swing
+  armL.rotation.x = onGround ? Math.sin(t * 12) * 0.3 * (moveDir.length()) : 0.4;
+  armR.rotation.x = onGround ? -Math.sin(t * 12) * 0.3 * (moveDir.length()) : 0.4;
+
+  // Shadow scale with height
+  const groundSurface = getPlatformAt(pos.x, pos.z) ?? -999;
+  const heightAbove = pos.y - EGG_RADIUS_Y - groundSurface;
+  const shadowScale = Math.max(0.2, 1 - heightAbove * 0.08);
+  shadowBlob.scale.set(shadowScale, shadowScale, shadowScale);
+
+  // Camera follow (smooth)
+  camTarget.copy(pos).add(CAM_OFFSET);
+  camera.position.lerp(camTarget, 0.06);
+  camera.lookAt(pos.x, pos.y + 1, pos.z);
+
+  // Cloud slow drift
+  clouds.forEach((c, i) => {
+    c.position.x += 0.008 * (i % 2 === 0 ? 1 : -1);
+    if (c.position.x > 20) c.position.x = -20;
+    if (c.position.x < -20) c.position.x = 20;
+  });
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  update(dt);
+  renderer.render(scene, camera);
+}
+animate();
+
+// ─── Resize ───────────────────────────────────────────────────
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>
