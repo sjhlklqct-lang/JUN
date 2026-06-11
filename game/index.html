@@ -27,13 +27,15 @@
 <script type="importmap">
 {
   "imports": {
-    "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+    "three": "./lib/three.module.js",
+    "three/addons/environments/RoomEnvironment.js": "./lib/RoomEnvironment.js"
   }
 }
 </script>
 
 <script type="module">
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ─── Scene Setup ──────────────────────────────────────────────
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -46,6 +48,9 @@ document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x87CEEB);
+// 环境反射：让塑料玩具质感的高光生效
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 scene.fog = new THREE.Fog(0x87CEEB, 30, 80);
 
 // 2.5D 相机：固定斜俯视角
@@ -74,12 +79,24 @@ fill.position.set(-5, 5, -5);
 scene.add(fill);
 
 // ─── Materials ────────────────────────────────────────────────
-const matEgg = new THREE.MeshToonMaterial({ color: 0xFFCC00 });
-const matEye = new THREE.MeshToonMaterial({ color: 0x111111 });
-const matEyeWhite = new THREE.MeshToonMaterial({ color: 0xffffff });
-const matHighlight = new THREE.MeshToonMaterial({ color: 0xffffff });
-const matAntenna = new THREE.MeshToonMaterial({ color: 0xFFAA00 });
-const matAntennaTip = new THREE.MeshToonMaterial({ color: 0xFF6633 });
+// 磨砂塑料玩具质感：clearcoat 提供表面光泽层
+const matEgg = new THREE.MeshPhysicalMaterial({
+  color: 0xFFC400, roughness: 0.4, metalness: 0,
+  clearcoat: 0.7, clearcoatRoughness: 0.3
+});
+const matEye = new THREE.MeshPhysicalMaterial({
+  color: 0x3A2417, roughness: 0.15, clearcoat: 1.0, clearcoatRoughness: 0.1
+});
+const matHighlight = new THREE.MeshBasicMaterial({ color: 0xffffff });
+const matMouth = new THREE.MeshStandardMaterial({ color: 0x83402E, roughness: 0.6 });
+const matBlush = new THREE.MeshBasicMaterial({ color: 0xFF9FB0, transparent: true, opacity: 0.75 });
+const matAntenna = new THREE.MeshPhysicalMaterial({
+  color: 0xFFB300, roughness: 0.4, clearcoat: 0.7, clearcoatRoughness: 0.3
+});
+const matAntennaTip = new THREE.MeshPhysicalMaterial({
+  color: 0xFF7043, roughness: 0.3, clearcoat: 0.9, clearcoatRoughness: 0.2
+});
+const matSock = new THREE.MeshStandardMaterial({ color: 0xFFFFFF, roughness: 0.8 });
 
 const platformColors = [0xFF6B9D, 0x6BC5FF, 0x6BFF9E, 0xFFB86B, 0xC46BFF, 0xFF6B6B];
 
@@ -144,71 +161,100 @@ const clouds = [makeCloud(-12,12,-10), makeCloud(10,14,-8), makeCloud(0,16,-12),
 // ─── Egg Character ────────────────────────────────────────────
 const eggGroup = new THREE.Group();
 scene.add(eggGroup);
+// bodyGroup 承载本体+五官，squash&stretch 缩放作用于它，阴影不受影响
+const bodyGroup = new THREE.Group();
+eggGroup.add(bodyGroup);
 
-// Body
-const bodyGeo = new THREE.SphereGeometry(0.7, 16, 16);
+// 真正的蛋形：下宽上窄，用 LatheGeometry 旋转成型
+const profile = [];
+const SEG = 28;
+for (let i = 0; i <= SEG; i++) {
+  const ang = (i / SEG) * Math.PI;
+  const y = -Math.cos(ang);                    // -1(底) → 1(顶)
+  const r = Math.sin(ang) * (1 - 0.12 * y);    // 底部略胖，整体圆润
+  profile.push(new THREE.Vector2(r * 0.64, y * 0.74));
+}
+const bodyGeo = new THREE.LatheGeometry(profile, 40);
 const body = new THREE.Mesh(bodyGeo, matEgg);
-body.scale.set(1, 1.15, 1);
 body.castShadow = true;
-eggGroup.add(body);
+bodyGroup.add(body);
 
 // Shadow blob under egg
 const shadowGeo = new THREE.CircleGeometry(0.55, 16);
 const shadowMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.18 });
 const shadowBlob = new THREE.Mesh(shadowGeo, shadowMat);
 shadowBlob.rotation.x = -Math.PI / 2;
-shadowBlob.position.y = -0.69;
+shadowBlob.position.y = -0.75;
 eggGroup.add(shadowBlob);
 
-// Eyes (white sclera)
+// 大圆眼：深棕色虹膜 + 大高光点（官方风格，无眼白）
 function makeEye(side) {
   const g = new THREE.Group();
-  const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.17, 12, 12), matEyeWhite);
-  g.add(sclera);
-  const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.10, 10, 10), matEye);
-  pupil.position.z = 0.1;
-  g.add(pupil);
-  const shine = new THREE.Mesh(new THREE.SphereGeometry(0.04, 6, 6), matHighlight);
-  shine.position.set(0.04, 0.06, 0.17);
-  g.add(shine);
-  g.position.set(side * 0.22, 0.22, 0.58);
-  eggGroup.add(g);
+  const iris = new THREE.Mesh(new THREE.SphereGeometry(0.135, 16, 16), matEye);
+  iris.scale.set(1, 1.3, 0.55);
+  g.add(iris);
+  const shineBig = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), matHighlight);
+  shineBig.position.set(0.045, 0.09, 0.075);
+  g.add(shineBig);
+  const shineSmall = new THREE.Mesh(new THREE.SphereGeometry(0.025, 6, 6), matHighlight);
+  shineSmall.position.set(-0.05, -0.04, 0.075);
+  g.add(shineSmall);
+  g.position.set(side * 0.225, 0.14, 0.555);
+  // 让眼睛贴合蛋面朝外
+  g.lookAt(new THREE.Vector3(side * 0.9, 0.55, 2.6));
+  bodyGroup.add(g);
   return g;
 }
 makeEye(-1); makeEye(1);
 
-// Mouth
-const mouthCurve = new THREE.QuadraticBezierCurve3(
-  new THREE.Vector3(-0.12, 0.01, 0),
-  new THREE.Vector3(0, -0.08, 0),
-  new THREE.Vector3(0.12, 0.01, 0)
-);
-const mouthPoints = mouthCurve.getPoints(10);
-const mouthGeo = new THREE.BufferGeometry().setFromPoints(mouthPoints);
-const mouthLine = new THREE.Line(mouthGeo, new THREE.LineBasicMaterial({ color: 0x333333, linewidth: 2 }));
-mouthLine.position.set(0, 0.06, 0.67);
-eggGroup.add(mouthLine);
+// 张开的小嘴（微笑开口）
+const mouth = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 12), matMouth);
+mouth.scale.set(1.25, 0.85, 0.4);
+mouth.position.set(0, -0.13, 0.615);
+bodyGroup.add(mouth);
 
-// Antenna
-const stemGeo = new THREE.CylinderGeometry(0.025, 0.03, 0.4, 8);
+// 腮红
+function makeBlush(side) {
+  const blush = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 10), matBlush);
+  blush.scale.set(1.25, 0.85, 0.3);
+  blush.position.set(side * 0.42, -0.06, 0.49);
+  blush.lookAt(new THREE.Vector3(side * 1.8, -0.2, 2.2));
+  bodyGroup.add(blush);
+}
+makeBlush(-1); makeBlush(1);
+
+// 头顶触角
+const stemGeo = new THREE.CylinderGeometry(0.032, 0.04, 0.32, 10);
 const stem = new THREE.Mesh(stemGeo, matAntenna);
-stem.position.set(0, 0.93, 0);
-eggGroup.add(stem);
-const tipGeo = new THREE.SphereGeometry(0.07, 8, 8);
+stem.position.set(0, 0.88, 0);
+bodyGroup.add(stem);
+const tipGeo = new THREE.SphereGeometry(0.095, 12, 12);
 const tip = new THREE.Mesh(tipGeo, matAntennaTip);
-tip.position.set(0, 1.16, 0);
-eggGroup.add(tip);
+tip.position.set(0, 1.06, 0);
+bodyGroup.add(tip);
 
-// Tiny arms
+// 迷你短手（贴在身体两侧，微微下垂）
 function makeArm(side) {
-  const geo = new THREE.CapsuleGeometry(0.07, 0.22, 4, 8);
+  const geo = new THREE.CapsuleGeometry(0.085, 0.16, 4, 10);
   const arm = new THREE.Mesh(geo, matEgg);
-  arm.rotation.z = side * 0.9;
-  arm.position.set(side * 0.72, 0.1, 0.1);
-  eggGroup.add(arm);
+  arm.rotation.z = side * 2.85;
+  arm.position.set(side * 0.58, -0.22, 0.1);
+  arm.castShadow = true;
+  bodyGroup.add(arm);
   return arm;
 }
 const armL = makeArm(-1), armR = makeArm(1);
+
+// 白色小短袜脚
+function makeFoot(side) {
+  const foot = new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 10), matSock);
+  foot.scale.set(1, 0.75, 1.25);
+  foot.position.set(side * 0.24, -0.72, 0.08);
+  foot.castShadow = true;
+  bodyGroup.add(foot);
+  return foot;
+}
+const footL = makeFoot(-1), footR = makeFoot(1);
 
 // ─── Physics State ────────────────────────────────────────────
 const GRAVITY = -22;
@@ -258,7 +304,9 @@ function getPlatformAt(px, pz) {
 }
 
 // ─── Camera Follow ────────────────────────────────────────────
-const CAM_OFFSET = new THREE.Vector3(0, 18, 22);
+// ?closeup 调试参数：近距离观察角色
+const CLOSEUP = new URLSearchParams(location.search).has('closeup');
+const CAM_OFFSET = CLOSEUP ? new THREE.Vector3(0, 1.6, 4.5) : new THREE.Vector3(0, 18, 22);
 const camTarget = new THREE.Vector3();
 
 // ─── Clock ────────────────────────────────────────────────────
@@ -362,7 +410,7 @@ function update(dt) {
 
   // Apply transforms to egg
   eggGroup.position.copy(pos);
-  body.scale.set(scaleXZ, scaleY * 1.15, scaleXZ);
+  bodyGroup.scale.set(scaleXZ, scaleY, scaleXZ);
 
   // Running wobble
   if (onGround && moveDir.length() > 0) {
@@ -378,9 +426,11 @@ function update(dt) {
     eggGroup.quaternion.slerp(targetQ, 0.18);
   }
 
-  // Arm swing
-  armL.rotation.x = onGround ? Math.sin(t * 12) * 0.3 * (moveDir.length()) : 0.4;
-  armR.rotation.x = onGround ? -Math.sin(t * 12) * 0.3 * (moveDir.length()) : 0.4;
+  // Arm & foot swing
+  armL.rotation.x = onGround ? Math.sin(t * 12) * 0.4 * (moveDir.length()) : 0.5;
+  armR.rotation.x = onGround ? -Math.sin(t * 12) * 0.4 * (moveDir.length()) : 0.5;
+  footL.position.z = 0.08 + (onGround ? Math.sin(t * 12) * 0.12 * moveDir.length() : 0);
+  footR.position.z = 0.08 + (onGround ? -Math.sin(t * 12) * 0.12 * moveDir.length() : 0);
 
   // Shadow scale with height
   const groundSurface = getPlatformAt(pos.x, pos.z) ?? -999;
